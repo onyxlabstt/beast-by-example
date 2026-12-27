@@ -79,3 +79,4 @@ input[type=email],input[type=password],input[type=tel],input[type=datetime-local
 form.auth{text-align:left}.fig{max-height:100%}.photos img{cursor:pointer}
 #toast{bottom:calc(92px + env(safe-area-inset-bottom,0px));z-index:5}
 .shot{position:absolute;inset:0;background:#000;z-index:9;display:grid;grid-template-rows:auto 1fr;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}.shot img{width:100%;height:100%;object-fit:contain}.shot div{display:flex;justify-content:space-between;padding:4px 18px}.shot button{min-height:48px;font-weight:700;color:var(--gl)}
+.pic{overflow:hidden}.pic img{display:block;width:100%;height:100%;object-fit:cover}.still{margin-bottom:12px}.still img{display:block;width:100%;height:210px;object-fit:cover;border-radius:16px;background:#0d3a2b}

@@ -28,3 +28,14 @@ export async function shrinkPhoto(file){
  const k=Math.min(1,1280/Math.max(bmp.width,bmp.height)),c=document.createElement('canvas');c.width=Math.round(bmp.width*k);c.height=Math.round(bmp.height*k);c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);
  return new Promise((r,j)=>c.toBlob(b=>b?r(b):j(Error('Could not read that photo.')),'image/jpeg',.82));
 }
+// A still for the library, taken part way in so it shows the movement and not the walk to the camera.
+export async function thumb(blob){
+ const box=(w,h)=>{const k=Math.min(1,480/Math.max(w,h));return[Math.round(w*k),Math.round(h*k)]},jpg=c=>new Promise(r=>{const o=document.createElement('canvas');o.width=c.width;o.height=c.height;o.getContext('2d').drawImage(c,0,0);o.toBlob(r,'image/jpeg',.8)});
+ try{
+  const M=await import('./vendor/mediabunny.min.mjs'),input=new M.Input({source:new M.BlobSource(blob),formats:M.ALL_FORMATS}),t=await input.getPrimaryVideoTrack(),[width,height]=box(t.displayWidth,t.displayHeight);
+  const f=await new M.CanvasSink(t,{width,height,fit:'fill'}).getCanvas(await t.getFirstTimestamp()+(await input.computeDuration())*.4);
+  if(f)return await jpg(f.canvas);
+ }catch(e){console.warn('Trying the player for a still',e)}
+ const v=document.createElement('video'),u=URL.createObjectURL(blob),on=n=>new Promise((r,j)=>{v.addEventListener(n,r,{once:true});v.addEventListener('error',()=>j(Error('Could not read the video')),{once:true});setTimeout(()=>j(Error('Timed out')),8000)});
+ try{v.muted=v.playsInline=true;v.preload='auto';const l=on('loadeddata');v.src=u;v.load();await l;const s=on('seeked');v.currentTime=(isFinite(v.duration)?v.duration:1)*.4;await s;const c=document.createElement('canvas');[c.width,c.height]=box(v.videoWidth,v.videoHeight);c.getContext('2d').drawImage(v,0,0,c.width,c.height);return await jpg(c)}finally{v.removeAttribute('src');URL.revokeObjectURL(u)}
+}

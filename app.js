@@ -1,6 +1,6 @@
 import {URL_,KEY} from './config.js';
 import {FIG,fig} from './fig.js';
-import {shrink,shrinkPhoto,MAX_SECONDS} from './video.js';
+import {shrink,shrinkPhoto,thumb,MAX_SECONDS} from './video.js';
 
 const sb=window.supabase.createClient(URL_,KEY,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:false}});
 const $=q=>document.querySelector(q),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt()+';');
@@ -37,9 +37,10 @@ const say=x=>{const t=$('#toast');t.textContent=x;t.hidden=false;clearTimeout(sa
 const DN=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'],OD=[1,2,3,4,5,6,0];
 const pr=i=>`${i.sets} ${i.sets==1?'set':'sets'} of ${i.reps}${i.weight?`, ${i.weight} lb`:''}`;
 const items=w=>(w.items||[]).filter(i=>ex(i.ex));
-const pic=(e,t=1)=>FIG[e.fig]&&!e.video_path?`<svg class="fig" viewBox="0 -18 240 190" aria-hidden="true">${fig(FIG[e.fig],t)}</svg>`:`<span class="none">${e.video_path?'Video':'No demo yet'}</span>`;
+const pic=(e,t=1)=>e.video_path&&e.thumb_path?`<img data-file="videos/${esc(e.thumb_path)}" alt="">`:FIG[e.fig]&&!e.video_path?`<svg class="fig" viewBox="0 -18 240 190" aria-hidden="true">${fig(FIG[e.fig],t)}</svg>`:`<span class="none">${e.video_path?'Video':'No demo yet'}</span>`;
+const heroPic=e=>e.video_path?e.thumb_path?`<div class="still">${pic(e)}</div>`:'':FIG[e.fig]?pic(e,.85):'';
 const row=(e,sub,go='ex-'+e.id)=>`<button class="row" data-go="${go}"><span class="pic">${pic(e)}</span><span><b>${esc(e.name)}</b><span class="sub">${esc(sub)}</span></span><span class="gold" aria-hidden="true">›</span></button>`;
-const demo=(e,h)=>e.video_path?`<div class="stage"><video class="vid" data-file="videos/${esc(e.video_path)}" controls playsinline loop preload="metadata" aria-label="${esc(e.name)} demo"></video></div>`:FIG[e.fig]?`<div class="stage"><svg class="fig" id="demo" data-fig="${esc(e.fig)}" viewBox="0 -18 240 190" role="img" aria-label="Moving demonstration, working area in gold" ${h?`style="height:${h}px"`:''}></svg>${h?'':`<div class="scrub"><button data-a="play" id="play">${playing?'Pause':'Play'}</button><input type="range" id="scrub" min="0" max="100" value="0" aria-label="Move through the exercise"></div>`}</div>`:`<div class="stage" style="height:120px"><span class="none">No demo yet</span></div>`;
+const demo=(e,h)=>e.video_path?`<div class="stage"><video class="vid" data-file="videos/${esc(e.video_path)}" ${e.thumb_path?`data-poster="videos/${esc(e.thumb_path)}"`:''} controls playsinline loop preload="metadata" aria-label="${esc(e.name)} demo"></video></div>`:FIG[e.fig]?`<div class="stage"><svg class="fig" id="demo" data-fig="${esc(e.fig)}" viewBox="0 -18 240 190" role="img" aria-label="Moving demonstration, working area in gold" ${h?`style="height:${h}px"`:''}></svg>${h?'':`<div class="scrub"><button data-a="play" id="play">${playing?'Pause':'Play'}</button><input type="range" id="scrub" min="0" max="100" value="0" aria-label="Move through the exercise"></div>`}</div>`:`<div class="stage" style="height:120px"><span class="none">No demo yet</span></div>`;
 const list=(a,t='ul')=>`<${t}>${a.map(x=>`<li>${esc(x)}</li>`).join('')}</${t}>`;
 const field=(id,l,v='',a='')=>`<label for="${id}">${l}</label><input id="${id}" type="text" value="${esc(v)}" ${a}>`;
 const area=(id,l,v='',a='')=>`<label for="${id}">${l}</label><textarea id="${id}" ${a}>${esc(v)}</textarea>`;
@@ -51,9 +52,9 @@ const clock=()=>`${rest/60|0}:${String(rest%60).padStart(2,'0')}`;
 const urls={};
 async function hydrate(){
  const els=[...document.querySelectorAll('[data-file]')],need={};
- for(const el of els){const f=el.dataset.file;if(!(urls[f]?.t>Date.now())){const i=f.indexOf('/');(need[f.slice(0,i)]??=new Set).add(f.slice(i+1))}}
+ for(const f of els.flatMap(el=>[el.dataset.file,el.dataset.poster]).filter(Boolean)){if(!(urls[f]?.t>Date.now())){const i=f.indexOf('/');(need[f.slice(0,i)]??=new Set).add(f.slice(i+1))}}
  for(const b in need){const {data}=await sb.storage.from(b).createSignedUrls([...need[b]],3600);for(const x of data||[])if(x.signedUrl)urls[b+'/'+x.path]={u:x.signedUrl,t:Date.now()+3e6}}
- for(const el of els){const u=urls[el.dataset.file]?.u;if(u&&el.isConnected&&!el.src)el.src=u+(el.tagName=='VIDEO'?'#t=0.1':'')}
+ for(const el of els){const u=urls[el.dataset.file]?.u,ps=urls[el.dataset.poster]?.u;if(ps&&!el.poster)el.poster=ps;if(u&&el.isConnected&&!el.src)el.src=u+(el.tagName=='VIDEO'?'#t=0.1':'')}
 }
 
 /* ---------- shared pieces ---------- */
@@ -87,7 +88,7 @@ today(){
  const show=td||(!mine.some(w=>w.days.length)?mine[0]:null),it=show?items(show):[],lc=of('checkins',me.id).at(-1),nb=set();
  return`<h1>${n.getHours()<12?'Good morning':n.getHours()<18?'Good afternoon':'Good evening'}, ${esc(first(me.name))}</h1><div class="week">${wk}</div>
  <section class="hero">${ses?`<h2 style="margin:0 0 4px">${esc(ses.name)}</h2><p>You're part way through this one.</p><button class="btn" data-go="workout">Continue workout</button>`
- :show?`${it[0]&&FIG[ex(it[0].ex).fig]&&!ex(it[0].ex).video_path?pic(ex(it[0].ex),.85):''}<h2 style="margin:8px 0 4px">${esc(show.name)}</h2><p>${it.length} ${it.length==1?'exercise':'exercises'}, about ${Math.round(it.reduce((a,x)=>a+x.sets*2.5+2,0))} minutes${done?'. You trained today':''}</p><button class="btn" data-a="start" data-id="${show.id}" ${it.length?'':'disabled'}>${done?'Train again':'Start workout'}</button>`
+ :show?`${it[0]?heroPic(ex(it[0].ex)):''}<h2 style="margin:8px 0 4px">${esc(show.name)}</h2><p>${it.length} ${it.length==1?'exercise':'exercises'}, about ${Math.round(it.reduce((a,x)=>a+x.sets*2.5+2,0))} minutes${done?'. You trained today':''}</p><button class="btn" data-a="start" data-id="${show.id}" ${it.length?'':'disabled'}>${done?'Train again':'Start workout'}</button>`
  :mine.length?`<h2 style="margin:0 0 4px">Rest day</h2><p>${next?`Next up is ${esc(next.w.name)} on ${DN[(n.getDay()+next.k)%7]}.`:'Nothing planned today.'} Recovery is part of the programme.</p>`
  :`<h2 style="margin:0 0 4px">Your plan is on the way</h2><p>Your coach is setting up your first workout. Look through the library while you wait.</p><button class="btn" data-go="library">Open the library</button>`}</section>
  ${show?.note&&!ses?`<h2>From your coach</h2><p style="white-space:pre-line">${esc(show.note)}</p>`:''}${it.length&&!ses?`<h2>Today's exercises</h2>${it.map(x=>row(ex(x.ex),pr(x))).join('')}`:''}
@@ -218,7 +219,7 @@ async delclient(b){const p=who(b.dataset.id);if(!confirm(`Delete ${p.name} for g
 async delplan(){if(!confirm('Delete this workout?'))return;const c=P.client_id;await run(sb.from('workouts').delete().eq('id',P.id));await refresh('workouts','sessions');nav(c?'client-'+c:'library')},
 async hide(b){await run(sb.from('exercises').update({archived:true}).eq('id',b.dataset.id));await refresh('exercises');nav('library');say('Hidden from new workouts and the library')},
 async unhide(b){await run(sb.from('exercises').update({archived:false}).eq('id',b.dataset.id));await refresh('exercises');draw()},
-async rmvid(b){if(!confirm('Remove this video?'))return;const e=ex(b.dataset.id);await run(sb.from('exercises').update({video_path:null}).eq('id',e.id));await sb.storage.from('videos').remove([e.video_path]);await refresh('exercises');draw()},
+async rmvid(b){if(!confirm('Remove this video?'))return;const e=ex(b.dataset.id);await run(sb.from('exercises').update({video_path:null,thumb_path:null}).eq('id',e.id));await sb.storage.from('videos').remove([e.video_path,e.thumb_path].filter(Boolean));await refresh('exercises');draw()},
 async delles(b){if(!confirm('Delete this lesson?'))return;await run(sb.from('lessons').delete().eq('id',b.dataset.id));await refresh('lessons');nav('learn')},
 async install(){await install.prompt();install=null;draw()},
 async out(){if(queue.length&&!confirm("A workout hasn't been sent yet and will be lost if you sign out. Sign out anyway?"))return;await leave()}
@@ -241,10 +242,10 @@ async fset(){const w=val('sw').replace(/\D/g,'');if(w.length>15||w&&w.length<8)t
 async fplan(){if(!P.items.length)throw Error('Add at least one exercise.');const v={client_id:P.client_id,name:P.name.trim(),note:P.note.trim(),days:P.days,items:P.items.map(i=>({ex:i.ex,sets:Math.min(20,Math.max(1,Math.round(+i.sets)||1)),reps:String(i.reps).trim()||'10',weight:+i.weight||0}))};
  await run(P.id?sb.from('workouts').update(v).eq('id',P.id):sb.from('workouts').insert(v));const c=P.client_id;await refresh('workouts');nav(c?'client-'+c:'library');say('Workout saved')},
 async fex(f,btn){let id=f.dataset.id;const o={name:val('en'),grp:$('#eg').value,equipment:val('ee'),why:val('ew'),muscles:val('em'),how:lines('eh'),cues:lines('ec'),mistakes:lines('eb'),easier:val('es'),harder:val('ex'),alt_id:$('#ea').value||null,alt_when:val('et')};
- const old=ex(id)?.video_path;let path;
- if(video){const b=await shrink(video,p=>btn.textContent=`Shrinking video, ${Math.round(p*100)}%`);btn.textContent='Sending video';path=`${uid()}.${{'video/webm':'webm','video/quicktime':'mov'}[b.type]||'mp4'}`;const {error}=await sb.storage.from('videos').upload(path,b,{contentType:b.type,cacheControl:'31536000'});if(error)throw error;o.video_path=path}
- try{if(id=='new')id=(await run(sb.from('exercises').insert(o).select('id').single())).id;else await run(sb.from('exercises').update(o).eq('id',id))}catch(e){if(path)await sb.storage.from('videos').remove([path]);throw e}
- if(path&&old)await sb.storage.from('videos').remove([old]);video=null;dirty={};await refresh('exercises');nav('ex-'+id);say('Saved. Your clients see this version.')},
+ const old=[ex(id)?.video_path,ex(id)?.thumb_path].filter(Boolean);let path;
+ if(video){const b=await shrink(video,p=>btn.textContent=`Shrinking video, ${Math.round(p*100)}%`);btn.textContent='Sending video';path=`${uid()}.${{'video/webm':'webm','video/quicktime':'mov'}[b.type]||'mp4'}`;const {error}=await sb.storage.from('videos').upload(path,b,{contentType:b.type,cacheControl:'31536000'});if(error)throw error;o.video_path=path;o.thumb_path=await saveThumb(b,path)}
+ try{if(id=='new')id=(await run(sb.from('exercises').insert(o).select('id').single())).id;else await run(sb.from('exercises').update(o).eq('id',id))}catch(e){if(path)await sb.storage.from('videos').remove([path,o.thumb_path].filter(Boolean));throw e}
+ if(path&&old.length)await sb.storage.from('videos').remove(old);video=null;dirty={};await refresh('exercises');nav('ex-'+id);say('Saved. Your clients see this version.')},
 async fles(f){const id=f.dataset.id,o={topic:val('lt'),title:val('ln'),body:val('lb'),tips:lines('li'),exercise_id:$('#lx').value||null};await run(id=='new'?sb.from('lessons').insert(o):sb.from('lessons').update(o).eq('id',id));dirty={};await refresh('lessons');nav(id=='new'?'learn':'lesson-'+id);say('Lesson saved')}
 };
 const fail=(e,f)=>{const m=/fetch|network|load failed/i.test(e?.message||'')?'No connection. Please try again.':e?.message||'Something went wrong. Please try again.';const p=f?.querySelector('.err');if(p)p.textContent=m;else say(m);console.warn(e)};
@@ -273,6 +274,16 @@ document.addEventListener('submit',ev=>{ev.preventDefault();const f=ev.target,b=
 addEventListener('hashchange',draw);
 addEventListener('beforeinstallprompt',e=>{e.preventDefault();install=e});
 
+/* ---------- video stills ---------- */
+async function saveThumb(blob,path){try{const j=await thumb(blob);if(!j)return null;const t=path.replace(/\.\w+$/,'')+'.jpg';const {error}=await sb.storage.from('videos').upload(t,j,{contentType:'image/jpeg',cacheControl:'31536000'});return error?null:t}catch(e){console.warn('No still',e);return null}}
+const tried=new Set;
+async function backfill(){ // videos added before stills existed
+ if(!coach()||offline)return;let n=0;
+ for(const e of D.exercises.filter(e=>e.video_path&&!e.thumb_path&&!tried.has(e.video_path))){tried.add(e.video_path);
+  try{const b=await run(sb.storage.from('videos').download(e.video_path)),t=await saveThumb(b,e.video_path);if(t){await run(sb.from('exercises').update({thumb_path:t}).eq('id',e.id).eq('video_path',e.video_path));n++}}catch(x){console.warn(x)}}
+ if(n&&me){await refresh('exercises');if(!busy&&!['workout','plan','edit','write','reset'].includes(route[0]))draw()}
+}
+
 /* ---------- start ---------- */
 let pending;
 const soon=t=>{(soon.t??=new Set).add(t);clearTimeout(pending);pending=setTimeout(async()=>{const x=[...soon.t];soon.t.clear();if(!me)return;try{await refresh(...x);offline=false;if(!busy&&!['workout','plan','edit','write','reset'].includes(route[0]))draw()}catch{}},400)};
@@ -287,7 +298,7 @@ async function boot(){
  if(!p?.active){if(!p||!offline){ls.del(kD());await sb.auth.signOut({scope:'local'});me=null;D=null;draw();return fail(Error('This account is paused. Message your coach.'),$('#flogin'))}}
  me=p;if(ses&&!ses.plan?.length)ses=null;
  sb.removeAllChannels();let ch=sb.channel('live');for(const table of['messages','workouts','checkins','bookings','sessions'])ch=ch.on('postgres_changes',{event:'*',schema:'public',table},()=>soon(table));ch.subscribe();
- draw();
+ draw();backfill().catch(()=>{});
 }
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync()});addEventListener('online',sync);addEventListener('offline',()=>{offline=true;if(me&&!['workout','plan','edit','write'].includes(route[0]))draw()});
 boot().catch(e=>{me=null;draw();fail(e)});
