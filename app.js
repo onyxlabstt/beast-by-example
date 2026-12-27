@@ -271,7 +271,7 @@ document.addEventListener('change',ev=>{const t=ev.target;
  if(t.id=='vf'&&t.files[0]){video=t.files[0];$('#vp').innerHTML='<video class="vid" controls playsinline></video><p class="sub" style="margin-top:8px">Ready. Tap Save exercise below to send it.</p>';$('#vp video').src=URL.createObjectURL(video)}
  if(t.id=='ph'&&t.files[0]){const file=t.files[0];say('Adding photo');guard(async()=>{const b=await shrinkPhoto(file),path=`${me.id}/${uid()}.jpg`;const {error}=await sb.storage.from('photos').upload(path,b,{contentType:'image/jpeg'});if(error)throw error;try{await run(sb.from('photos').insert({path}))}catch(e){await sb.storage.from('photos').remove([path]);throw e}await refresh('photos');draw();say('Photo saved')})}});
 document.addEventListener('submit',ev=>{ev.preventDefault();const f=ev.target,b=f.querySelector('button:not([type=button])'),p=f.querySelector('.err');if(p)p.textContent='';guard(()=>F[f.id](f,b),b,f)});
-addEventListener('hashchange',draw);
+addEventListener('hashchange',()=>{draw();if(route[0]=='library')backfill().catch(()=>{})});
 addEventListener('beforeinstallprompt',e=>{e.preventDefault();install=e});
 
 /* ---------- video stills ---------- */
@@ -302,4 +302,13 @@ async function boot(){
 }
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync()});addEventListener('online',sync);addEventListener('offline',()=>{offline=true;if(me&&!['workout','plan','edit','write'].includes(route[0]))draw()});
 boot().catch(e=>{me=null;draw();fail(e)});
-if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+// An installed app can stay open for days, so look for a new version whenever it comes back, and reload when nothing would be lost.
+let fresh=false;
+const EDIT=['login','join','reset','workout','plan','edit','write','invite'];
+const swapIn=()=>{if(!fresh||busy||EDIT.includes(route[0])||Object.values(dirty).some(Boolean)||video)return;fresh=false;location.reload()};
+if('serviceWorker' in navigator){
+ const had=!!navigator.serviceWorker.controller;
+ navigator.serviceWorker.addEventListener('controllerchange',()=>{if(had){fresh=true;swapIn()}});
+ navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(r=>document.addEventListener('visibilitychange',()=>{if(!document.hidden)r.update().catch(()=>{})})).catch(()=>{});
+ addEventListener('hashchange',()=>setTimeout(swapIn,0));
+}
