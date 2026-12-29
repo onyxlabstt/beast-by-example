@@ -16,9 +16,17 @@ const NEWEST=['sessions','checkins','messages','measurements','photos','reflecti
 let D=null,me=null,offline=false,queue=[],ses=null;
 const kD=()=>'bbe:data:'+me.id,kQ=()=>'bbe:queue:'+me.id,kS=()=>'bbe:session:'+me.id;
 async function run(p){const {data,error}=await p;if(error)throw error;return data}
-async function fetchTable(t){let q=sb.from(t).select('*');const o=TABLES[t];if(o)q=q.order(o,{ascending:!NEWEST.includes(t)});const r=await run(q.limit(1000));return NEWEST.includes(t)?r.reverse():r}
+// These lists hold the newest rows of each client, so one busy client can't push out the others.
+const RECENT=['sessions','checkins','messages','measurements','photos','bookings'];
+async function fetchTable(t){
+ const o=TABLES[t],src=RECENT.includes(t)?'recent_'+t:t,all=[];
+ for(let i=0;i<20;i++){let q=sb.from(src).select('*');if(o)q=q.order(o,{ascending:!NEWEST.includes(t)});if(RECENT.includes(t))q=q.order('id');const r=await run(q.range(i*1000,i*1000+999));all.push(...r);if(r.length<1000||!RECENT.includes(t))break}
+ return NEWEST.includes(t)?all.reverse():all}
 async function load(){
- try{const k=Object.keys(TABLES),r=await Promise.all(k.map(fetchTable));D=Object.fromEntries(k.map((t,i)=>[t,r[i]]));offline=false;ls.set(kD(),D)}
+ try{const k=Object.keys(TABLES),r=await Promise.allSettled(k.map(fetchTable)),bad=k.filter((t,i)=>r[i].status=='rejected');
+  if(bad.includes('profiles')||bad.length>3)throw r.find(x=>x.status=='rejected').reason;
+  // One list failing must not stop the whole app: use its last saved copy.
+  const old=ls.get(kD())||{};D=Object.fromEntries(k.map((t,i)=>[t,bad.includes(t)?old[t]||[]:r[i].value]));offline=false;ls.set(kD(),D);if(bad.length)setTimeout(()=>say("Some things didn't load. Pull up the app again in a minute."),300)}
  catch(e){D=ls.get(kD());offline=true;if(!D)throw e}
  merge();
 }
@@ -26,7 +34,7 @@ async function load(){
 const okLog=l=>Array.isArray(l)&&l.every(x=>x&&typeof x.name=='string'&&/^[0-9a-f-]{36}$/.test(x.ex)&&Array.isArray(x.sets)&&x.sets.every(s=>s&&typeof s=='object'));
 const merge=()=>{D.sessions=D.sessions.filter(s=>okLog(s.log));for(const s of queue)if(!D.sessions.some(x=>x.id==s.id))D.sessions.push(s)};
 async function refresh(...t){const r=await Promise.all(t.map(fetchTable));t.forEach((x,i)=>D[x]=r[i]);merge();ls.set(kD(),D)}
-async function flush(){for(const s of [...queue]){const {error}=await sb.from('sessions').upsert(s,{onConflict:'id',ignoreDuplicates:true});if(error){if(error.code=='23503'&&s.workout_id){s.workout_id=null;ls.set(kQ(),queue);return flush()}throw error}queue=queue.filter(x=>x.id!=s.id);ls.set(kQ(),queue)}}
+async function flush(){let bad;for(const s of [...queue]){const {error}=await sb.from('sessions').upsert(s,{onConflict:'id',ignoreDuplicates:true});if(error){if(error.code=='23503'&&s.workout_id){s.workout_id=null;ls.set(kQ(),queue);return flush()}bad=error;continue}queue=queue.filter(x=>x.id!=s.id);ls.set(kQ(),queue)}if(bad)throw bad}
 async function access(body){
  const {data,error}=await sb.functions.invoke('access',{body});
  if(error){let m='No connection. Please try again.';try{m=(await error.context.json()).error||m}catch{}throw Error(m)}return data}
@@ -207,6 +215,7 @@ const keep=()=>ses?ls.set(kS(),ses):ls.del(kS());
 const stopRest=()=>{clearInterval(restT);rest=0;const r=$('#rest');if(r)r.hidden=true};
 const startRest=()=>{clearInterval(restT);const end=Date.now()+6e4;rest=60;restT=setInterval(()=>{rest=Math.max(0,Math.round((end-Date.now())/1e3));const t=$('#rt');if(t)t.textContent=clock();if(!rest){stopRest();say("Rest is up. Next set when you're ready.")}},500)};
 const lastW=id=>{for(const s of of('sessions',me.id).slice().reverse()){const l=s.log.find(x=>x.ex==id);if(l)return l.sets.at(-1)?.w}};
+const tidy=v=>Math.min(5000,Math.max(0,Math.round((+v||0)*100)/100));
 const blank=(id,i)=>({w:lastW(id)||i.weight||'',r:parseInt(i.reps)||'',d:0});
 
 const A={
@@ -217,7 +226,7 @@ prev(){ses.i--;stopRest();keep();draw();$('#main').scrollTop=0},
 quit(){if(ses.plan.some(p=>p.log.some(l=>l.d))&&!confirm('Leave this workout? The sets you logged will be lost.'))return;ses=null;stopRest();keep();nav('today')},
 swap(){const p=ses.plan[ses.i],a=ex(ex(p.ex).alt_id);p.ex=a.id;p.name=a.name;p.weight='';p.log=p.log.map(()=>blank(a.id,p));keep();draw();say(`Swapped to ${a.name}`)},
 async next(){stopRest();if(ses.i<ses.plan.length-1){ses.i++;keep();draw();$('#main').scrollTop=0;return}
- const log=ses.plan.map(p=>({ex:p.ex,name:p.name,sets:p.log.filter(l=>l.d).map(l=>({w:+l.w||0,r:+l.r||0}))})).filter(p=>p.sets.length);
+ const log=ses.plan.map(p=>({ex:p.ex,name:p.name,sets:p.log.filter(l=>l.d).map(l=>({w:tidy(l.w),r:tidy(l.r)}))})).filter(p=>p.sets.length);
  if(!log.length)return say('Log at least one set before you finish.');
  const s={id:uid(),client_id:me.id,workout_id:ses.wid,name:ses.name,log,finished_at:now()};queue.push(s);ls.set(kQ(),queue);D.sessions.push(s);ses=null;keep();ls.set(kD(),D);
  try{await flush()}catch{}nav('done')},
@@ -238,7 +247,7 @@ async install(){await install.prompt();install=null;draw()},
 async nocode(){half=false;await sb.auth.signOut({scope:'local'});nav('login')},
 async mfaon(){const {data:f,error:e}=await sb.auth.mfa.listFactors();if(e)throw e;for(const x of f.all.filter(x=>x.status!='verified'))await sb.auth.mfa.unenroll({factorId:x.id});const {data,error}=await sb.auth.mfa.enroll({factorType:'totp',issuer:'Beast By Example',friendlyName:'Phone'});if(error)throw error;enr={id:data.id,secret:data.totp.secret,uri:data.totp.uri,qr:data.totp.qr_code};draw()},
 async mfaoff(){if(!confirm('Turn off two-step login? Your password alone will open every client record.'))return;const {data:f,error:e}=await sb.auth.mfa.listFactors();if(e)throw e;for(const x of f.all){const {error}=await sb.auth.mfa.unenroll({factorId:x.id});if(error)throw error}two=false;await sb.auth.refreshSession();draw();say('Two-step login is off')},
-async uninvite(b){await access({action:'cancel_invite',id:b.dataset.id});wait=wait.filter(i=>i.id!=b.dataset.id);draw();say('Cancelled. That link no longer works.')},
+async uninvite(b){const x=await access({action:'cancel_invite',id:b.dataset.id});wait=wait.filter(i=>i.id!=b.dataset.id);draw();say(x.unused===false?'That link had just been used. Check your client list.':'Cancelled. That link no longer works.')},
 async backup(){const o={app:'Beast By Example',saved:now()};for(const t of Object.keys(TABLES)){const k={reflections:'client_id,month'}[t]||'id',rows=[];for(let i=0;;i+=1000){let q=sb.from(t).select('*');for(const c of k.split(','))q=q.order(c);const r=await run(q.range(i,i+999));rows.push(...r);if(r.length<1000)break}o[t]=rows}
  const u=URL.createObjectURL(new Blob([JSON.stringify(o,null,1)],{type:'application/json'})),l=document.createElement('a'),d=new Date;l.href=u;l.download=`beast-backup-${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}.json`;document.body.append(l);l.click();l.remove();setTimeout(()=>URL.revokeObjectURL(u),6e4);say('Backup saved to your downloads')},
 async out(){if(queue.length&&!confirm("A workout hasn't been sent yet and will be lost if you sign out. Sign out anyway?"))return;await leave()}
