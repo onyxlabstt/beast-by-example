@@ -2,14 +2,17 @@ import {URL_,KEY} from './config.js';
 import {FIG,fig} from './fig.js';
 import {shrink,shrinkPhoto,thumb,MAX_SECONDS} from './video.js';
 
+// Refuse to run inside another site's frame.
+if(window.top!==window.self){document.documentElement.innerHTML='';throw Error('Framing is not allowed')}
+
 const sb=window.supabase.createClient(URL_,KEY,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:false}});
 const $=q=>document.querySelector(q),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt()+';');
 const ls={get(k){try{return JSON.parse(localStorage.getItem(k))}catch{return null}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{}},del(k){try{localStorage.removeItem(k)}catch{}}};
 const uid=()=>crypto.randomUUID(),now=()=>new Date().toISOString();
 
 /* ---------- data ---------- */
-const TABLES={profiles:'created_at',exercises:'name',workouts:'created_at',sessions:'finished_at',checkins:'created_at',messages:'created_at',measurements:'created_at',photos:'created_at',reflections:'month',bookings:'starts_at',lessons:'created_at',settings:null};
-const NEWEST=['sessions','checkins','messages','measurements','photos','reflections','bookings'];
+const TABLES={profiles:'created_at',exercises:'name',workouts:'created_at',sessions:'finished_at',checkins:'created_at',messages:'created_at',measurements:'created_at',photos:'created_at',reflections:'month',bookings:'starts_at',lessons:'created_at',settings:null,activity:'at'};
+const NEWEST=['sessions','checkins','messages','measurements','photos','reflections','bookings','activity'];
 let D=null,me=null,offline=false,queue=[],ses=null;
 const kD=()=>'bbe:data:'+me.id,kQ=()=>'bbe:queue:'+me.id,kS=()=>'bbe:session:'+me.id;
 async function run(p){const {data,error}=await p;if(error)throw error;return data}
@@ -19,7 +22,9 @@ async function load(){
  catch(e){D=ls.get(kD());offline=true;if(!D)throw e}
  merge();
 }
-const merge=()=>{for(const s of queue)if(!D.sessions.some(x=>x.id==s.id))D.sessions.push(s)};
+// A broken workout record must never stop a page from opening.
+const okLog=l=>Array.isArray(l)&&l.every(x=>x&&typeof x.name=='string'&&/^[0-9a-f-]{36}$/.test(x.ex)&&Array.isArray(x.sets)&&x.sets.every(s=>s&&typeof s=='object'));
+const merge=()=>{D.sessions=D.sessions.filter(s=>okLog(s.log));for(const s of queue)if(!D.sessions.some(x=>x.id==s.id))D.sessions.push(s)};
 async function refresh(...t){const r=await Promise.all(t.map(fetchTable));t.forEach((x,i)=>D[x]=r[i]);merge();ls.set(kD(),D)}
 async function flush(){for(const s of [...queue]){const {error}=await sb.from('sessions').upsert(s,{onConflict:'id',ignoreDuplicates:true});if(error){if(error.code=='23503'&&s.workout_id){s.workout_id=null;ls.set(kQ(),queue);return flush()}throw error}queue=queue.filter(x=>x.id!=s.id);ls.set(kQ(),queue)}}
 async function access(body){
@@ -47,6 +52,7 @@ const area=(id,l,v='',a='')=>`<label for="${id}">${l}</label><textarea id="${id}
 const val=id=>$('#'+id).value.trim(),lines=id=>val(id).split('\n').map(x=>x.trim()).filter(Boolean);
 const waLink=(n,t)=>`https://wa.me/${n||''}?text=${encodeURIComponent(t)}`;
 const base=()=>location.origin+location.pathname;
+let half=false,two=false,enr=null,wait=null;
 let playing=!matchMedia('(prefers-reduced-motion:reduce)').matches,q='',cat='All',lift='',dr={e:3,s:3,b:3},P=null,made=null,rest=0,restT,raf,video=null,install=null,dirty={},busy=false;
 const clock=()=>`${rest/60|0}:${String(rest%60).padStart(2,'0')}`;
 const urls={};
@@ -78,6 +84,7 @@ const plans=(c)=>{const w=D.workouts.filter(x=>x.client_id==c);return w.map(x=>`
 /* ---------- screens ---------- */
 const V={
 login:()=>`<div class="welcome"><img src="logo.webp" alt="Beast By Example, Quality Personal Training"><h1>Welcome back</h1><form id="flogin" class="auth" style="margin-top:18px"><label for="le">Email</label><input type="email" id="le" autocomplete="username" required><label for="lp">Password</label><input type="password" id="lp" autocomplete="current-password" required><p class="err" role="alert"></p><button class="btn" style="margin-top:16px">Sign in</button></form><button class="btn alt" data-go="join" style="margin-top:10px">I have an invite code</button><p style="font-size:14px">New here, or forgot your password? Ask your coach for a link.</p></div>`,
+code:()=>`<h1>Two-step login</h1><p style="margin-top:8px">Open your authenticator app and enter the 6-digit code for Beast By Example.</p><form id="fcode"><label for="tc">Code</label><input type="text" id="tc" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" autocomplete="one-time-code" required><p class="err" role="alert"></p><button class="btn" style="margin-top:16px">Continue</button></form><button class="btn alt" data-a="nocode" style="margin-top:10px">Use another account</button>`,
 join:c=>`<h1>Create your account</h1><p style="margin-top:8px">Use the invite your coach sent you.</p><form id="fjoin">${c?`<input type="hidden" id="jc" value="${esc(c)}">`:field('jc','Invite code','','required autocapitalize="characters" autocomplete="off"')}${field('jn','Your name','','required maxlength="80" autocomplete="name"')}<label for="je">Email</label><input type="email" id="je" autocomplete="username" required><label for="jp">Password, at least 8 characters</label><input type="password" id="jp" minlength="8" maxlength="72" autocomplete="new-password" required><p class="sub" style="margin-top:14px">Your coach can see your workouts, check-ins, messages, measurements and photos. Other clients can't. You can delete your account at any time.</p><p class="err" role="alert"></p><button class="btn" style="margin-top:14px">Create account</button></form><button class="btn alt" data-go="login" style="margin-top:10px">I already have an account</button>`,
 reset:c=>`<h1>Choose a new password</h1><form id="freset" data-c="${esc(c)}"><label for="rp">New password, at least 8 characters</label><input type="password" id="rp" minlength="8" maxlength="72" autocomplete="new-password" required><p class="err" role="alert"></p><button class="btn" style="margin-top:16px">Save password</button></form>`,
 
@@ -129,14 +136,14 @@ coach(){const c=of('checkins',me.id).at(-1),s=set(),up=upcoming(me.id);const sg=
 account(){const s=set(),st=matchMedia('(display-mode:standalone)').matches||navigator.standalone,ios=/iPhone|iPad/.test(navigator.userAgent);return`<h1>Account</h1><p style="margin-top:8px">Signed in as ${esc(me.name)}</p>${!coach()&&s.plan_name?`<div class="card"><h3>${esc(s.plan_name)}</h3><p class="big" style="margin:10px 0">${esc(s.plan_price)}</p><p style="margin:0">${esc(s.plan_text)}</p></div>`:''}
  ${st?'':`<div class="card"><h3>Put it on your home screen</h3><p style="margin:6px 0 0">${ios?'In Safari, tap Share, then Add to Home Screen.':'In your browser menu, tap Install app or Add to home screen.'}</p>${install?`<button class="btn" data-a="install" style="margin-top:12px">Install app</button>`:''}</div>`}
  ${coach()?`<h2>App settings</h2><form id="fset">${field('sw','WhatsApp number, with country code',s.whatsapp,'inputmode="tel"')}${field('sn','Service name',s.plan_name)}${field('sp','Price shown to clients',s.plan_price)}${area('st','What it includes',s.plan_text)}${field('nt','Announcement or challenge title',s.news_title)}${area('nb','Announcement details',s.news_body)}<p class="sub" style="margin-top:8px">Clear the title to hide the announcement.</p><button class="btn" style="margin-top:12px">Save settings</button></form>`:''}
- <h2>Password</h2><form id="fpass"><label for="np" style="margin-top:0">New password, at least 8 characters</label><input type="password" id="np" minlength="8" maxlength="72" autocomplete="new-password" required><button class="btn alt" style="margin-top:10px">Change password</button></form><button class="btn alt" data-a="out" style="margin-top:28px">Sign out</button>
+ ${coach()?coachTools():''}<h2>Password</h2><form id="fpass"><label for="op" style="margin-top:0">Current password</label><input type="password" id="op" autocomplete="current-password" required><label for="np">New password, at least 8 characters</label><input type="password" id="np" minlength="8" maxlength="72" autocomplete="new-password" required><p class="err" role="alert"></p><button class="btn alt" style="margin-top:10px">Change password</button></form><button class="btn alt" data-a="out" style="margin-top:28px">Sign out</button>
  <details style="margin-top:28px"><summary class="link" style="padding:10px 0">Delete my account</summary><form id="fdel"><p style="margin-top:8px">${coach()?'This removes your login and coach access. Clients, exercises, lessons and your messages stay for the other coach.':'This removes your login, workouts, check-ins, messages, measurements and photos for good. It can\'t be undone.'}</p><label for="dp">Enter your password to confirm</label><input type="password" id="dp" autocomplete="current-password" required><p class="err" role="alert"></p><button class="btn bad" style="margin-top:12px">Delete my account</button></form></details>`},
 
 clients(){const c=clients(),un=i=>of('messages',i).filter(m=>m.sender_id==i&&!m.read_at).length,bk=i=>upcoming(i).filter(b=>b.status=='requested').length,score=p=>Math.max(0,...['messages','checkins','sessions'].map(t=>+new Date(of(t,p.id).at(-1)?.[TABLES[t]]||0)));
  const card=p=>{const k=of('checkins',p.id).at(-1),s=of('sessions',p.id).at(-1),u=un(p.id),b=bk(p.id);return`<button class="card" data-go="client-${p.id}" style="width:100%;display:block;${u||b?'background:var(--e)':''}"><span style="display:flex;justify-content:space-between;gap:10px"><h3>${esc(p.name)}</h3>${u?`<span class="badge">${u} new</span>`:b?`<span class="badge">Call request</span>`:''}</span><p style="margin:6px 0 0">${k?`Checked in ${day(k.created_at)}: energy ${k.energy}, sleep ${k.sleep}, body ${k.body}`:'No check-in yet'}</p><p style="margin:4px 0 0">${s?`Last trained ${day(s.finished_at)}`:D.workouts.some(w=>w.client_id==p.id)?'No workouts logged yet':'Needs a workout plan'}</p></button>`};
  const on=c.filter(p=>p.active).sort((a,b)=>score(b)-score(a)),off=c.filter(p=>!p.active);
  return`<h1>Your clients</h1><button class="btn" data-go="invite" style="margin:14px 0">Invite a client</button>${on.map(card).join('')||`<p>Invite your first client and send them the link on WhatsApp. They'll show up here once they've joined.</p>`}${off.length?`<h2>Paused</h2>${off.map(card).join('')}`:''}`},
-invite:()=>made?.join?`<h1>Invite for ${esc(made.name)}</h1><p style="margin-top:8px">Send this to them. It works once and expires in 14 days.</p>${share(`Hi ${first(made.name)}, here's your invite to the Beast By Example app: ${made.join}`,made.join)}<button class="btn alt" data-a="another" style="margin-top:10px">Invite someone else</button>`:`<h1>Invite a client</h1><form id="finv">${field('in',"Client's name",'','required maxlength="80" autocomplete="off"')}<p class="err" role="alert"></p><button class="btn" style="margin-top:14px">Make invite link</button></form>`,
+invite:()=>made?.join?`<h1>Invite for ${esc(made.name)}</h1><p style="margin-top:8px">Send this to them. It works once and expires in 14 days.</p>${share(`Hi ${first(made.name)}, here's your invite to the Beast By Example app: ${made.join}`,made.join)}<button class="btn alt" data-a="another" style="margin-top:10px">Invite someone else</button>`:`<h1>Invite a client</h1><form id="finv">${field('in',"Client's name",'','required maxlength="80" autocomplete="off"')}<p class="err" role="alert"></p><button class="btn" style="margin-top:14px">Make invite link</button></form>${wait?.length?`<h2>Waiting to be used</h2>${wait.map(i=>`<div class="line"><span><b>${esc(i.kind=='reset'?`Password link for ${who(i.user_id)?.name||'a client'}`:i.role=='coach'?'Coach invite':i.name||'Invite')}</b><br><span class="sub">Runs out ${day(i.expires_at)}</span></span><button class="link" data-a="uninvite" data-id="${esc(i.id)}">Cancel</button></div>`).join('')}`:''}`,
 client(id){const p=who(id);if(!p||p.role!='client')return V.clients();const c=of('checkins',id).slice(-5).reverse(),up=upcoming(id),rf=of('reflections',id).at(-1),ph=photos(id);
  return`<h1>${esc(p.name)}</h1>${p.active?'':`<p class="off" style="margin-top:12px">Paused. ${esc(first(p.name))} can't open the app right now.</p>`}<div class="two" style="margin-top:14px"><div class="card"><div class="big">${of('sessions',id).length}</div>sessions logged</div><div class="card"><div class="big">${streak(id)}</div>weeks in a row</div></div>${up.length?`<h2>Video consultations</h2>${up.map(b=>booking(b)).join('')}`:''}
  <h2>Check-ins</h2>${c.map(x=>`<div class="card"><b>${day(x.created_at)}</b><p style="margin:4px 0 0">${ciText(x)}</p>${x.note?`<p style="margin:8px 0 0;white-space:pre-line">${esc(x.note)}</p>`:''}</div>`).join('')||'<p class="sub">None yet.</p>'}<h2>Workouts</h2>${plans(id)}<button class="btn" data-go="plan-new_${id}" style="margin-top:12px">Add a workout</button><h2>Messages</h2>${thread(id)}
@@ -155,6 +162,12 @@ edit(id){const nw=id=='new',e=nw?{name:'',grp:'Legs',equipment:'',why:'',muscles
  <form id="fex" data-id="${id}">${field('en','Exercise name',e.name,'required maxlength="120"')}<label for="eg">Type</label><select id="eg">${[...new Set(['Legs','Push','Pull','Core','Mobility','Cardio',e.grp])].map(g=>`<option ${g==e.grp?'selected':''}>${esc(g)}</option>`).join('')}</select>${field('ee','Equipment',e.equipment)}${area('ew','Why we use it',e.why)}${area('em','Muscles involved',e.muscles)}${area('eh','How to do it, one step per line',e.how.join('\n'))}${area('ec','Coaching cues, one per line',e.cues.join('\n'))}${area('eb','Common mistakes, one per line',e.mistakes.join('\n'))}${field('es','Easier version',e.easier)}${field('ex','Harder version',e.harder)}<label for="ea">Alternative exercise</label><select id="ea"><option value="">None</option>${live().filter(x=>x.id!=id).map(x=>`<option value="${x.id}" ${x.id==e.alt_id?'selected':''}>${esc(x.name)}</option>`).join('')}</select>${area('et','When to use the alternative',e.alt_when)}<p class="err" role="alert"></p><button class="btn" style="margin-top:18px">Save exercise</button></form>${nw?'':`<button class="btn alt" data-a="hide" data-id="${id}" style="margin-top:10px">Hide from the library</button>`}`},
 write(id){const nw=id=='new',l=nw?{topic:'',title:'',body:'',tips:[]}:D.lessons.find(x=>x.id==id);if(!l)return V.learn();return`<h1>${nw?'New lesson':'Edit lesson'}</h1><form id="fles" data-id="${id}">${field('lt','Topic',l.topic,'maxlength="60" placeholder="Training, nutrition, recovery"')}${field('ln','Title',l.title,'required maxlength="160"')}${area('lb','Lesson',l.body,'style="min-height:200px"')}${area('li','Things to try, one per line',l.tips.join('\n'))}<label for="lx">Show an exercise</label><select id="lx"><option value="">None</option>${live().map(x=>`<option value="${x.id}" ${x.id==l.exercise_id?'selected':''}>${esc(x.name)}</option>`).join('')}</select><button class="btn" style="margin-top:18px">Save lesson</button></form>${nw?'':`<button class="btn bad" data-a="delles" data-id="${id}" style="margin-top:10px">Delete lesson</button>`}`}
 };
+const ACT={invited:'made an invite',cancelled_invite:'cancelled an invite',joined:'joined',coach_joined:'joined as a coach',reset_link:'made a password link for',password_reset:'set a new password with a link',paused:'paused',unpaused:'gave access back to',deleted_client:'deleted a client',left:'A client deleted their account',coach_left:'A coach deleted their account'};
+const actLine=x=>{const n=i=>esc(who(i)?.name||'someone'),t=ACT[x.action]||esc(x.action);return/left$/.test(x.action)?t:`${x.actor_id?n(x.actor_id):'Someone'} ${t}${['reset_link','paused','unpaused'].includes(x.action)?' '+(x.subject_id?n(x.subject_id):'a client since deleted'):''}`};
+const coachTools=()=>`<h2>Two-step login</h2>${enr?`<ol><li>Install an authenticator app, such as Google Authenticator.</li><li>On this phone, tap the button below. On a computer, scan the picture with your phone.</li><li>Enter the 6-digit code it shows.</li></ol><a class="btn alt" href="${esc(enr.uri)}">Open my authenticator app</a><p style="margin:12px 0"><img src="${esc(enr.qr)}" alt="QR code for your authenticator app" width="180" height="180" style="background:#fff;border-radius:12px;padding:8px"></p><p class="sub">Or type in this key. Keep a copy somewhere safe, because it's how you get back in on a new phone.</p><p class="code">${esc(enr.secret)}</p><button class="btn alt" data-a="copy" data-t="${esc(enr.secret)}">Copy key</button><form id="fmfa"><label for="mc">6-digit code</label><input type="text" id="mc" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" autocomplete="one-time-code" required><p class="err" role="alert"></p><button class="btn" style="margin-top:12px">Turn on</button></form>`
+ :two?`<p>On. You need your password and a code from your authenticator app to sign in.</p><button class="btn alt" data-a="mfaoff">Turn off</button>`:`<p>Your account can open every client's records, so protect it with a code from your phone as well as your password.</p><button class="btn" data-a="mfaon">Set up two-step login</button>`}
+ <h2>Backup</h2><p>Save a copy of all the text and numbers: clients, workouts, check-ins, messages, exercises and lessons. Videos and photos aren't included, so keep your original clips.</p><button class="btn alt" data-a="backup">Download a backup</button><p class="sub" style="margin-top:8px">It holds private client details. Store it somewhere only you can open.</p>
+ <h2>Recent activity</h2>${(D.activity||[]).slice(-15).reverse().map(x=>`<div class="line"><span>${actLine(x)}</span><span class="sub">${day(x.at)}</span></div>`).join('')||'<p class="sub">Nothing yet.</p>'}`;
 const share=(text,link)=>`<p class="code">${esc(link)}</p><a class="btn em" href="${waLink('',text)}" target="_blank" rel="noopener">Send on WhatsApp</a><button class="btn alt" data-a="copy" data-t="${esc(text)}" style="margin-top:10px">Copy message</button>`;
 const monthKey=()=>{const d=new Date;return`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-01`};
 function res(){const s=q.trim().toLowerCase(),r=live().filter(e=>(cat=='All'||e.grp==cat)&&(e.name+' '+e.grp+' '+e.equipment+' '+e.muscles).toLowerCase().includes(s));return r.length?r.map(e=>row(e,e.equipment)).join(''):`<p>No match. Try a muscle or a piece of equipment.</p>`}
@@ -163,19 +176,19 @@ function res(){const s=q.trim().toLowerCase(),r=live().filter(e=>(cat=='All'||e.
 const IC={today:['Today','M4 9v6M7 6v12M17 6v12M20 9v6M7 12h10'],library:['Library','M5 4v16M10 4v16M14 5l5 14'],progress:['Progress','M4 19V5M4 19h16M8 15l4-5 3 3 5-7'],learn:['Learn','M12 6c-2-2-5-2-8-2v14c3 0 6 0 8 2 2-2 5-2 8-2V4c-3 0-6 0-8 2zM12 6v14'],coach:['Coach','M4 5h16v11H10l-5 4v-4H4z']};
 const CT={clients:['Clients','M9 11a4 4 0 100-8 4 4 0 000 8zM2 21c0-5 3-7 7-7s7 2 7 7M16 4a4 4 0 010 7M18 14c3 1 4 3 4 7'],library:['Exercises',IC.today[1]],learn:['Lessons',IC.learn[1]]};
 const PAR={ex:'library',edit:'library',lesson:'learn',write:'learn',workout:'today',done:'today',client:'clients',invite:'clients',plan:'clients'};
-const OPEN=['login','join','reset'],CO=['clients','client','invite','plan','edit','write'],CL=['today','workout','done','progress','coach'];
+const OPEN=['login','join','reset','code'],CO=['clients','client','invite','plan','edit','write'],CL=['today','workout','done','progress','coach'];
 let last='',route=['login',''];
 function draw(){
  if(me&&!D)return;
  const h=location.hash.slice(1),i=h.indexOf('-');let v=i<0?h:h.slice(0,i),a=i<0?'':h.slice(i+1);const home=coach()?'clients':'today';
- if(!me){if(!OPEN.includes(v))v='login'}else if(!Object.hasOwn(V,v)||OPEN.includes(v)&&v!='reset'||(coach()?CL:CO).includes(v)){v=home;a=''}
+ if(!me){if(half&&v!='reset'&&v!='join'){v='code';a=''}else if(!OPEN.includes(v)||v=='code')v='login'}else if(!Object.hasOwn(V,v)||OPEN.includes(v)&&v!='reset'||(coach()?CL:CO).includes(v)){v=home;a=''}
  const key=v+'-'+a,main=$('#main'),y=main.scrollTop,f=document.activeElement?.id,moved=key!=last;
- if(moved){dirty={};if(v!='plan')P=null;if(!['edit'].includes(v))video=null;if(!['invite','client'].includes(v))made=null}
+ if(moved){dirty={};if(v!='plan')P=null;if(!['edit'].includes(v))video=null;if(!['invite','client'].includes(v))made=null;if(v!='account')enr=null;if(v!='invite')wait=null}
  cancelAnimationFrame(raf);route=[v,a];
  const out=!me||v=='reset',par=v=='plan'?(P?.client_id||a.split('_')[1]||D?.workouts.find(w=>w.id==a)?.client_id?'client-'+(D.workouts.find(w=>w.id==a)?.client_id||a.split('_')[1]):'library'):v=='edit'&&a!='new'?'ex-'+a:v=='write'&&a!='new'?'lesson-'+a:v=='ex'&&ses&&back=='workout'?'workout':PAR[v]||(v=='account'?home:'');
  $('#top').hidden=$('#tabs').hidden=out;
  if(!out){const un=coach()?D.messages.filter(m=>m.sender_id==m.client_id&&!m.read_at).length:D.messages.filter(m=>m.sender_id!=me.id&&!m.read_at).length;
-  $('#top').innerHTML=`${par?`<button data-go="${par}">Back</button>`:'<img src="icons/192.png" alt="">'}<b>${par?'':coach()?'Coach view':'Beast By Example'}</b>${v=='account'?'':'<button data-go="account">Account</button>'}`;
+  $('#top').innerHTML=`${par?`<button data-go="${esc(par)}">Back</button>`:'<img src="icons/192.png" alt="">'}<b>${par?'':coach()?'Coach view':'Beast By Example'}</b>${v=='account'?'':'<button data-go="account">Account</button>'}`;
   $('#tabs').innerHTML=Object.entries(coach()?CT:IC).map(([k,[n,d]])=>`<button data-go="${k}" ${(PAR[v]||v)==k?'aria-current="page"':''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg><span>${n}${un&&['clients','coach'].includes(k)?` <span class="badge" aria-label="${un} unread">${un}</span>`:''}</span></button>`).join('')}
  main.innerHTML=(offline&&me&&!out?`<p class="off">You're offline. Showing what was last saved.</p>`:'')+V[v](a);
  for(const k in dirty){const el=document.getElementById(k);if(el&&el.type!='file')el.value=dirty[k]}
@@ -183,7 +196,7 @@ function draw(){
  const d=$('#demo');if(d){const e=FIG[d.dataset.fig];let p=0,t0=performance.now();const sc=$('#scrub'),put=t=>d.innerHTML=fig(e,t);put(playing?0:1);if(sc)sc.value=playing?0:100;
   const step=n=>{const dt=Math.min(60,n-t0);t0=n;if(playing){p+=dt/3400;const t=(1-Math.cos(p*2*Math.PI))/2;put(t);if(sc)sc.value=t*100}raf=requestAnimationFrame(step)};raf=requestAnimationFrame(step);
   if(sc)sc.oninput=()=>{playing=false;$('#play').textContent='Play';const t=sc.value/100;p=Math.acos(1-2*t)/2/Math.PI;put(t)}}
- if(me&&!out){hydrate().catch(()=>{});markRead()}
+ if(me&&!out){hydrate().catch(()=>{});markRead();if(v=='invite'&&!wait&&!offline){wait=[];access({action:'invites'}).then(x=>{wait=x.invites;if(route[0]=='invite')draw()}).catch(()=>{})}}
 }
 let back='';
 const nav=h=>{back=route[0];if(location.hash.slice(1)==h)draw();else location.hash=h};
@@ -199,7 +212,7 @@ const blank=(id,i)=>({w:lastW(id)||i.weight||'',r:parseInt(i.reps)||'',d:0});
 const A={
 play(b){playing=!playing;b.textContent=playing?'Pause':'Play'},skip:stopRest,
 start(b){if(ses)return nav('workout');const w=D.workouts.find(x=>x.id==b.dataset.id);stopRest();ses={wid:w.id,name:w.name,i:0,plan:items(w).map(i=>({...i,name:ex(i.ex).name,log:Array.from({length:i.sets},()=>blank(i.ex,i))}))};keep();nav('workout')},
-addset(){const l=ses.plan[ses.i].log;l.push({...l.at(-1)||{w:'',r:''},d:0});keep();draw()},
+addset(){const l=ses.plan[ses.i].log;if(l.length>=50)return say('That is the most sets one exercise can have.');l.push({...l.at(-1)||{w:'',r:''},d:0});keep();draw()},
 prev(){ses.i--;stopRest();keep();draw();$('#main').scrollTop=0},
 quit(){if(ses.plan.some(p=>p.log.some(l=>l.d))&&!confirm('Leave this workout? The sets you logged will be lost.'))return;ses=null;stopRest();keep();nav('today')},
 swap(){const p=ses.plan[ses.i],a=ex(ex(p.ex).alt_id);p.ex=a.id;p.name=a.name;p.weight='';p.log=p.log.map(()=>blank(a.id,p));keep();draw();say(`Swapped to ${a.name}`)},
@@ -222,6 +235,12 @@ async unhide(b){await run(sb.from('exercises').update({archived:false}).eq('id',
 async rmvid(b){if(!confirm('Remove this video?'))return;const e=ex(b.dataset.id);await run(sb.from('exercises').update({video_path:null,thumb_path:null}).eq('id',e.id));await sb.storage.from('videos').remove([e.video_path,e.thumb_path].filter(Boolean));await refresh('exercises');draw()},
 async delles(b){if(!confirm('Delete this lesson?'))return;await run(sb.from('lessons').delete().eq('id',b.dataset.id));await refresh('lessons');nav('learn')},
 async install(){await install.prompt();install=null;draw()},
+async nocode(){half=false;await sb.auth.signOut({scope:'local'});nav('login')},
+async mfaon(){const {data:f,error:e}=await sb.auth.mfa.listFactors();if(e)throw e;for(const x of f.all.filter(x=>x.status!='verified'))await sb.auth.mfa.unenroll({factorId:x.id});const {data,error}=await sb.auth.mfa.enroll({factorType:'totp',issuer:'Beast By Example',friendlyName:'Phone'});if(error)throw error;enr={id:data.id,secret:data.totp.secret,uri:data.totp.uri,qr:data.totp.qr_code};draw()},
+async mfaoff(){if(!confirm('Turn off two-step login? Your password alone will open every client record.'))return;const {data:f,error:e}=await sb.auth.mfa.listFactors();if(e)throw e;for(const x of f.all){const {error}=await sb.auth.mfa.unenroll({factorId:x.id});if(error)throw error}two=false;await sb.auth.refreshSession();draw();say('Two-step login is off')},
+async uninvite(b){await access({action:'cancel_invite',id:b.dataset.id});wait=wait.filter(i=>i.id!=b.dataset.id);draw();say('Cancelled. That link no longer works.')},
+async backup(){const o={app:'Beast By Example',saved:now()};for(const t of Object.keys(TABLES)){const k={reflections:'client_id,month'}[t]||'id',rows=[];for(let i=0;;i+=1000){let q=sb.from(t).select('*');for(const c of k.split(','))q=q.order(c);const r=await run(q.range(i,i+999));rows.push(...r);if(r.length<1000)break}o[t]=rows}
+ const u=URL.createObjectURL(new Blob([JSON.stringify(o,null,1)],{type:'application/json'})),l=document.createElement('a'),d=new Date;l.href=u;l.download=`beast-backup-${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}.json`;document.body.append(l);l.click();l.remove();setTimeout(()=>URL.revokeObjectURL(u),6e4);say('Backup saved to your downloads')},
 async out(){if(queue.length&&!confirm("A workout hasn't been sent yet and will be lost if you sign out. Sign out anyway?"))return;await leave()}
 };
 async function leave(){const k=[kD(),kQ(),kS()];sb.removeAllChannels();await sb.auth.signOut({scope:'local'});k.forEach(ls.del);me=D=ses=null;queue=[];dirty={};stopRest();nav('login')}
@@ -230,7 +249,9 @@ async fdel(){const password=$('#dp').value;if(!confirm('Delete your account for 
 async flogin(){const {error}=await sb.auth.signInWithPassword({email:val('le'),password:$('#lp').value});if(error)throw Error(error.code=='invalid_credentials'?"That email and password don't match.":error.message);await boot()},
 async fjoin(){const email=val('je'),password=$('#jp').value;await access({action:'join',code:val('jc'),name:val('jn'),email,password});const {error}=await sb.auth.signInWithPassword({email,password});if(error)throw error;location.hash='';await boot()},
 async freset(f){await access({action:'reset',code:f.dataset.c,password:$('#rp').value});nav(me?'account':'login');say('Password saved. Sign in with it.')},
-async fpass(){const {error}=await sb.auth.updateUser({password:$('#np').value});if(error)throw error;dirty={};$('#np').value='';say('Password changed')},
+async fcode(){const {data:f,error:e}=await sb.auth.mfa.listFactors();if(e)throw e;const {error}=await sb.auth.mfa.challengeAndVerify({factorId:f.totp[0].id,code:val('tc').replace(/\s/g,'')});if(error)throw Error(/invalid|expired/i.test(error.message)?"That code didn't work. Check for the newest one.":error.message);half=false;dirty={};await boot()},
+async fmfa(){const {error}=await sb.auth.mfa.challengeAndVerify({factorId:enr.id,code:val('mc').replace(/\s/g,'')});if(error)throw Error(/invalid|expired/i.test(error.message)?"That code didn't work. Check for the newest one.":error.message);enr=null;two=true;dirty={};draw();say('Two-step login is on')},
+async fpass(){const current_password=$('#op').value,password=$('#np').value;await access({action:'check_password',password:current_password});const {error}=await sb.auth.updateUser({password,current_password});if(error)throw error;dirty={};$('#np').value=$('#op').value='';say('Password changed')},
 async fmsg(f){const body=val('mt');if(!body)return;await run(sb.from('messages').insert({client_id:f.dataset.c,body}));dirty={};await refresh('messages');draw()},
 async flearn(){await run(sb.from('messages').insert({client_id:me.id,body:val('learn')}));dirty={};await refresh('messages');nav('coach');say('Sent to your coach')},
 async fcheck(){await run(sb.from('checkins').insert({energy:dr.e,sleep:dr.s,body:dr.b,note:val('cx')}));dirty={};await refresh('checkins');draw();say('Check-in sent')},
@@ -288,10 +309,15 @@ async function backfill(){ // videos added before stills existed
 let pending;
 const soon=t=>{(soon.t??=new Set).add(t);clearTimeout(pending);pending=setTimeout(async()=>{const x=[...soon.t];soon.t.clear();if(!me)return;try{await refresh(...x);offline=false;if(!busy&&!['workout','plan','edit','write','reset'].includes(route[0]))draw()}catch{}},400)};
 async function sync(){if(!me||busy)return;const was=offline;try{await flush()}catch{}try{await load()}catch{}if(!['workout','plan','edit','write','reset'].includes(route[0])||was!=offline&&route[0]=='workout')draw()}
+const purge=()=>{try{for(const k of Object.keys(localStorage))if(k.startsWith('bbe:data:'))localStorage.removeItem(k)}catch{}};
+sb.auth.onAuthStateChange(e=>{if(e=='SIGNED_OUT')setTimeout(()=>{purge();if(me&&!busy){me=D=ses=null;half=false;queue=[];stopRest();draw()}},0)});
 async function boot(){
- const {data:{session}}=await sb.auth.getSession();
- if(!session){me=null;return draw()}
- const id=session.user.id;me={id};queue=ls.get(kQ())||[];ses=ls.get(kS());
+ const {data:{session},error}=await sb.auth.getSession();
+ // No signal and an old login: carry on with what's saved. No login at all: saved client data goes.
+ const user=session?.user||(error&&/Retryable/.test(error.name)?ls.get(`sb-${new URL(URL_).hostname.split('.')[0]}-auth-token`)?.user:null);
+ if(!user){purge();me=D=null;half=false;return draw()}
+ if(session){const {data:l}=await sb.auth.mfa.getAuthenticatorAssuranceLevel();two=l?.nextLevel=='aal2';half=two&&l.currentLevel!='aal2';if(half){me=D=null;return draw()}}
+ const id=user.id;me={id};queue=ls.get(kQ())||[];ses=ls.get(kS());
  try{await flush()}catch{}
  try{await load()}catch(e){me=null;draw();return fail(Error('No connection. Please try again.'),$('#flogin'))}
  const p=who(id);
@@ -304,7 +330,7 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync()});a
 boot().catch(e=>{me=null;draw();fail(e)});
 // An installed app can stay open for days, so look for a new version whenever it comes back, and reload when nothing would be lost.
 let fresh=false;
-const EDIT=['login','join','reset','workout','plan','edit','write','invite'];
+const EDIT=['login','join','reset','code','workout','plan','edit','write','invite','account'];
 const swapIn=()=>{if(!fresh||busy||EDIT.includes(route[0])||Object.values(dirty).some(Boolean)||video)return;fresh=false;location.reload()};
 if('serviceWorker' in navigator){
  const had=!!navigator.serviceWorker.controller;
